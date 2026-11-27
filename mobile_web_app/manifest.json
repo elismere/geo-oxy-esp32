@@ -1,0 +1,26 @@
+{
+  "id": "/",
+  "name": "Geo-to-Oxy ESP32 BLE",
+  "short_name": "Geo2Oxy",
+  "description": "Select 2 points on Google Maps / Leaflet, convert Geotag to Oxy coordinates, and transmit to ESP32 over BLE.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#090d16",
+  "theme_color": "#0f172a",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

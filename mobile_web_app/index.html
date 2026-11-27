@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0f172a" />
+  <title>Geo-to-Oxy ESP32 BLE</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header & Search -->
+    <header class="top-bar">
+      <div class="brand-row">
+        <div class="brand-title">
+          <span class="dot-live" id="bleStatusDot"></span>
+          <h1>Geo-to-Oxy ESP32</h1>
+        </div>
+        <div class="top-actions">
+          <select id="layerSelect" class="pill-select" title="Map Layer">
+            <option value="googleRoadmap">Google Road</option>
+            <option value="googleHybrid">Google Hybrid</option>
+            <option value="googleSatellite">Google Satellite</option>
+            <option value="googleTerrain">Google Terrain</option>
+            <option value="osm">OpenStreetMap</option>
+          </select>
+          <button id="btnInstallApp" class="btn-primary" title="Install on Android 13 / MIUI 14">Install</button>
+          <button id="btnApiKey" class="icon-btn" title="Optional Google Maps API Key">API Key</button>
+        </div>
+      </div>
+
+      <div class="search-row">
+        <input id="searchInput" type="text" placeholder="Search place or paste lat, lng..." autocomplete="off" />
+        <button id="btnSearch" class="btn-secondary">Go</button>
+        <button id="btnGps" class="btn-secondary" title="Use device GPS for active point">GPS</button>
+        <button id="btnSwap" class="btn-secondary" title="Swap P1 & P2">Swap</button>
+      </div>
+
+      <div class="pin-mode-row">
+        <button id="btnModeP1" class="mode-btn">Tap sets P1: O(0,0)</button>
+        <button id="btnModeP2" class="mode-btn active">Tap sets P2: Target</button>
+        <button id="btnFrame" class="mode-btn" style="flex: 0 0 auto; padding: 6px 10px;">Fit</button>
+      </div>
+    </header>
+
+    <!-- Interactive Map -->
+    <main class="map-section">
+      <div id="map"></div>
+      <div class="floating-badge" id="mapCoordsBadge">
+        <span id="badgeP1">O: 10.762622, 106.660172</span>
+        <span id="badgeP2">P: 10.763450, 106.661210</span>
+      </div>
+    </main>
+
+    <!-- Bottom Tabbed Drawer -->
+    <section class="bottom-panel">
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="oxyTab">Oxy &amp; Graph</button>
+        <button class="tab-btn" data-tab="rcTab">RC &amp; STM32</button>
+        <button class="tab-btn" data-tab="bleTab">ESP32 BLE</button>
+      </div>
+
+      <!-- Tab 1: Oxy Calculation & Live 2D Plane -->
+      <div id="oxyTab" class="tab-content active">
+        <div class="oxy-grid">
+          <div class="oxy-metrics">
+            <div class="metric-row">
+              <div class="metric-card cyan">
+                <label for="inputX">X (East + / m)</label>
+                <input id="inputX" type="number" step="0.01" />
+              </div>
+              <div class="metric-card emerald">
+                <label for="inputY">Y (North + / m)</label>
+                <input id="inputY" type="number" step="0.01" />
+              </div>
+            </div>
+
+            <div class="metric-row">
+              <div class="metric-card amber">
+                <span class="label">Distance</span>
+                <strong id="valDistance">0.00 m</strong>
+              </div>
+              <div class="metric-card rose">
+                <span class="label">Bearing / α</span>
+                <strong id="valAngles">0.0° / 0.0°</strong>
+              </div>
+            </div>
+
+            <div class="controls-inline">
+              <select id="projectionSelect" class="pill-select">
+                <option value="wgs84">WGS84 ENU</option>
+                <option value="spherical">Spherical (R=6371km)</option>
+              </select>
+              <button id="btnQuickSend" class="btn-primary">Send to ESP32</button>
+            </div>
+            <div class="geodesic-meta" id="geodesicMeta">Haversine: 0.00 m</div>
+          </div>
+
+          <div class="canvas-wrap">
+            <canvas id="oxyCanvas" width="240" height="240"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: Bluefruit RC D-Pad & Live STM32 Telemetry -->
+      <div id="rcTab" class="tab-content">
+        <div class="rc-grid">
+          <div class="dpad-panel">
+            <div class="dpad-row">
+              <button class="dpad-btn" data-rc-btn="5">▲<span>FWD</span></button>
+            </div>
+            <div class="dpad-row">
+              <button class="dpad-btn" data-rc-btn="7">◀<span>LEFT</span></button>
+              <button id="btnRcStop" class="dpad-btn stop">■<span>STOP</span></button>
+              <button class="dpad-btn" data-rc-btn="8">▶<span>RIGHT</span></button>
+            </div>
+            <div class="dpad-row">
+              <button class="dpad-btn" data-rc-btn="6">▼<span>BACK</span></button>
+            </div>
+            <div class="dpad-actions">
+              <button class="dpad-btn act" data-rc-btn="1">1<span>ACT1</span></button>
+              <button class="dpad-btn act" data-rc-btn="2">2<span>ACT2</span></button>
+            </div>
+          </div>
+
+          <div class="stm-panel">
+            <div class="stm-header">
+              <span>STM32 Telemetry</span>
+              <button id="btnClearStm" class="icon-btn">Clear</button>
+            </div>
+            <div id="l2StatusBanner" class="l2-banner l2-manual">STATE:MANUAL</div>
+            <div id="stmTelemetryLog" class="stm-log">Waiting for STM32 UART...</div>
+            <button id="btnRcSendOxy" class="btn-primary">Send Oxy to STM32</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 3: Web Bluetooth ESP32 Connection -->
+      <div id="bleTab" class="tab-content">
+        <div class="ble-controls">
+          <button id="btnBleConnect" class="btn-primary">Connect ESP32 BLE</button>
+          <button id="btnBleDisconnect" class="btn-secondary" disabled>Disconnect</button>
+          <label class="toggle-chip">
+            <input type="checkbox" id="chkSimMode" />
+            <span>ESP32 Simulator</span>
+          </label>
+        </div>
+
+        <div class="ble-options">
+          <label class="toggle-chip">
+            <input type="checkbox" id="chkAutoSend" />
+            <span>Auto-send on move</span>
+          </label>
+          <select id="formatSelect" class="pill-select">
+            <option value="csv">CSV (Compact)</option>
+            <option value="json">JSON</option>
+          </select>
+          <button id="btnBleSend" class="btn-primary" disabled>Transmit</button>
+        </div>
+
+        <div class="payload-preview" id="payloadPreview">OXY,...</div>
+        <div class="ble-log" id="bleLog"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Optional Google API Key Modal -->
+  <div id="apiKeyModal" class="modal hidden">
+    <div class="modal-card">
+      <h3>Optional Google Maps API Key</h3>
+      <p>Map tiles work immediately with no key. Add a Google Maps API key only if you want Google Geocoding API search (otherwise free OpenStreetMap Nominatim search is used).</p>
+      <input id="googleApiKeyInput" type="text" placeholder="AIza..." />
+      <div class="modal-actions">
+        <button id="btnCloseModal" class="btn-secondary">Cancel</button>
+        <button id="btnSaveApiKey" class="btn-primary">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Android 13 / MIUI 14 Install & BLE Setup Modal -->
+  <div id="installModal" class="modal hidden">
+    <div class="modal-card modal-scroll">
+      <h3>Install on Android 13 / MIUI 14</h3>
+      <div id="secureOriginAlert" class="setup-alert"></div>
+      <div class="setup-step">
+        <strong>1. Enable LAN Origin in Chrome (for Wi-Fi BLE &amp; Install)</strong>
+        <p>If opened via <code>http://192.x.x.x:8765</code> instead of HTTPS/localhost, Chrome needs this origin whitelisted once:</p>
+        <div class="copy-row">
+          <code id="txtOriginUrl">http://192.148.0.2:8765</code>
+          <button id="btnCopyOrigin" class="btn-secondary">Copy URL</button>
+        </div>
+        <div class="copy-row">
+          <code>chrome://flags/#unsafely-treat-insecure-origin-as-secure</code>
+          <button id="btnCopyFlag" class="btn-secondary">Copy Flag</button>
+        </div>
+        <p>Open the flag in Chrome, paste the origin URL, select <strong>Enabled</strong>, and tap <strong>Relaunch</strong>.</p>
+      </div>
+      <div class="setup-step">
+        <strong>2. MIUI 14 &amp; Android 13 Permissions</strong>
+        <ul class="setup-list">
+          <li><strong>Home screen shortcut:</strong> Settings → Apps → Manage apps → Chrome → Other permissions → <em>Home screen shortcuts</em> → <strong>Allow</strong>.</li>
+          <li><strong>Web Bluetooth (ESP32):</strong> Settings → Apps → Manage apps → Chrome → Permissions → <em>Nearby devices</em> &amp; <em>Location</em> → <strong>Allow</strong>.</li>
+        </ul>
+      </div>
+      <div class="modal-actions">
+        <button id="btnCloseInstallModal" class="btn-secondary">Close</button>
+        <button id="btnTriggerInstall" class="btn-primary">Install PWA Now</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="./app.js"></script>
+</body>
+</html>

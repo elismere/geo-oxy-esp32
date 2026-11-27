@@ -1,0 +1,25 @@
+name: geo_oxy_esp32
+description: Mobile app that uses Google Maps / Leaflet tiles to select 2 points, converts Geotag to Oxy coordinates, and transmits to ESP32 over BLE.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.2.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_map: ^7.0.2
+  latlong2: ^0.9.1
+  flutter_blue_plus: ^1.34.5
+  geolocator: ^13.0.1
+  permission_handler: ^11.3.1
+  http: ^1.2.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
