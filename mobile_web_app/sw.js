@@ -1,4 +1,4 @@
-const CACHE_NAME = 'geo-oxy-esp32-v2';
+const CACHE_NAME = 'geo-oxy-esp32-v3';
 const APP_SHELL = [
   './',
   './index.html',

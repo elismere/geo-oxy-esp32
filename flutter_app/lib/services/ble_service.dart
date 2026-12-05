@@ -13,7 +13,92 @@ class BleConstants {
   static final Guid txCharacteristicUuid = Guid('6e400003-b5a3-f393-e0a9-e50e24dcca9e');
 }
 
+/// Live hardware readiness reported by STM32 over the BLE bridge ('HW:' line, 2 Hz).
+class HardwareStatus {
+  static const Duration staleAfter = Duration(milliseconds: 2500);
+
+  final bool esp32Connected;
+  final bool stm32Alive;
+  final bool safetyReady;
+  final bool imuOk;
+  final bool gyroCalDone;
+  final bool magOk;
+  final bool tofOk;
+  final bool npuOk;
+  final bool lcdOk;
+  final int? headingDeg;
+  final int? tofMm;
+  final DateTime? lastHwAt;
+  final DateTime? lastStmAt;
+
+  const HardwareStatus({
+    this.esp32Connected = false,
+    this.stm32Alive = false,
+    this.safetyReady = false,
+    this.imuOk = false,
+    this.gyroCalDone = false,
+    this.magOk = false,
+    this.tofOk = false,
+    this.npuOk = false,
+    this.lcdOk = false,
+    this.headingDeg,
+    this.tofMm,
+    this.lastHwAt,
+    this.lastStmAt,
+  });
+
+  bool get hasFreshHw =>
+      esp32Connected && lastHwAt != null && DateTime.now().difference(lastHwAt!) <= staleAfter;
+
+  bool get hasFreshStm =>
+      esp32Connected && lastStmAt != null && DateTime.now().difference(lastStmAt!) <= staleAfter;
+
+  HardwareStatus copyWith({
+    bool? esp32Connected,
+    bool? stm32Alive,
+    bool? safetyReady,
+    bool? imuOk,
+    bool? gyroCalDone,
+    bool? magOk,
+    bool? tofOk,
+    bool? npuOk,
+    bool? lcdOk,
+    int? headingDeg,
+    int? tofMm,
+    DateTime? lastHwAt,
+    DateTime? lastStmAt,
+  }) {
+    return HardwareStatus(
+      esp32Connected: esp32Connected ?? this.esp32Connected,
+      stm32Alive: stm32Alive ?? this.stm32Alive,
+      safetyReady: safetyReady ?? this.safetyReady,
+      imuOk: imuOk ?? this.imuOk,
+      gyroCalDone: gyroCalDone ?? this.gyroCalDone,
+      magOk: magOk ?? this.magOk,
+      tofOk: tofOk ?? this.tofOk,
+      npuOk: npuOk ?? this.npuOk,
+      lcdOk: lcdOk ?? this.lcdOk,
+      headingDeg: headingDeg ?? this.headingDeg,
+      tofMm: tofMm ?? this.tofMm,
+      lastHwAt: lastHwAt ?? this.lastHwAt,
+      lastStmAt: lastStmAt ?? this.lastStmAt,
+    );
+  }
+}
+
 class Esp32BleService extends ChangeNotifier {
+  Esp32BleService() {
+    _hwTicker = Timer.periodic(const Duration(seconds: 1), (_) {
+      // Re-evaluate freshness so chips go stale when STM32 packets stop
+      if (_connectedDevice != null) {
+        notifyListeners();
+      }
+    });
+  }
+
+  Timer? _hwTicker;
+  HardwareStatus _hwStatus = const HardwareStatus();
+
   final List<ScanResult> _scanResults = [];
   BluetoothDevice? _connectedDevice;
   BluetoothCharacteristic? _rxCharacteristic;
@@ -40,6 +125,7 @@ class Esp32BleService extends ChangeNotifier {
   List<String> get telemetryLines => List.unmodifiable(_telemetryLines);
   String? get lastAck => _lastAck;
   String get l2Status => _l2Status;
+  HardwareStatus get hwStatus => _hwStatus;
 
   void _addLog(String message) {
     final now = DateTime.now();
@@ -64,7 +150,7 @@ class Esp32BleService extends ChangeNotifier {
       }
     }
     // Also surface immediate single-line status if no newline was sent
-    if (_rxNotifyBuffer.length > 80) {
+    if (_rxNotifyBuffer.length > 120) {
       final line = _rxNotifyBuffer.trim();
       _rxNotifyBuffer = '';
       if (line.isNotEmpty) _recordTelemetryLine(line);
@@ -73,6 +159,13 @@ class Esp32BleService extends ChangeNotifier {
   }
 
   void _recordTelemetryLine(String line) {
+    if (line.startsWith('HW:')) {
+      _hwStatus = _parseHwStatus(line.substring(3), _hwStatus);
+      return;
+    }
+    if (!line.startsWith('ACK:') && !line.startsWith('ERR:')) {
+      _hwStatus = _hwStatus.copyWith(stm32Alive: true, lastStmAt: DateTime.now());
+    }
     if (line.startsWith('L2:')) {
       final status = line.substring(3);
       if (status != _l2Status) {
@@ -88,6 +181,32 @@ class Esp32BleService extends ChangeNotifier {
         _telemetryLines.removeLast();
       }
     }
+  }
+
+  HardwareStatus _parseHwStatus(String payload, HardwareStatus prev) {
+    final map = <String, int>{};
+    for (final pair in payload.split(',')) {
+      final eq = pair.indexOf('=');
+      if (eq < 0) continue;
+      final key = pair.substring(0, eq).trim();
+      final val = int.tryParse(pair.substring(eq + 1).trim());
+      if (val != null) map[key] = val;
+    }
+    final now = DateTime.now();
+    return prev.copyWith(
+      stm32Alive: true,
+      safetyReady: map['rdy'] == 1,
+      imuOk: map['imu'] == 1,
+      gyroCalDone: map['cal'] == 1,
+      magOk: map['mag'] == 1,
+      tofOk: map['tof'] == 1,
+      npuOk: map['npu'] == 1,
+      lcdOk: map['lcd'] == 1,
+      headingDeg: map['hdg'],
+      tofMm: map['d'],
+      lastHwAt: now,
+      lastStmAt: now,
+    );
   }
 
   void clearTelemetry() {
@@ -214,6 +333,7 @@ class Esp32BleService extends ChangeNotifier {
 
       _rxCharacteristic = foundRx;
       _txCharacteristic = foundTx;
+      _hwStatus = const HardwareStatus(esp32Connected: true);
 
       if (foundTx != null && foundTx.properties.notify) {
         await foundTx.setNotifyValue(true);
@@ -251,6 +371,7 @@ class Esp32BleService extends ChangeNotifier {
     _txCharacteristic = null;
     _rxNotifyBuffer = '';
     _negotiatedMtu = 23;
+    _hwStatus = const HardwareStatus();
     notifyListeners();
   }
 
@@ -307,6 +428,7 @@ class Esp32BleService extends ChangeNotifier {
 
   @override
   void dispose() {
+    _hwTicker?.cancel();
     _scanSub?.cancel();
     _connSub?.cancel();
     _notifySub?.cancel();

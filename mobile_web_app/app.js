@@ -85,7 +85,28 @@ const state = {
   txNotifyBuffer: '',
   stmHasLogs: false,
   l2LastStatus: 'STATE:MANUAL',
+  simHwTimer: null,
+  hw: newHwState(),
 };
+
+const HW_STALE_MS = 2500;
+
+function newHwState() {
+  return {
+    received: false,
+    lastHwMs: 0,
+    lastStmMs: 0,
+    rdy: false,
+    imu: false,
+    cal: false,
+    mag: false,
+    tof: false,
+    npu: false,
+    lcd: false,
+    hdg: null,
+    d: 65535,
+  };
+}
 
 // DOM References
 const el = {
@@ -134,6 +155,15 @@ const el = {
   btnRcSendOxy: document.getElementById('btnRcSendOxy'),
   l2StatusBanner: document.getElementById('l2StatusBanner'),
   stmTelemetryLog: document.getElementById('stmTelemetryLog'),
+  hwSummaryBadge: document.getElementById('hwSummaryBadge'),
+  hwQuickMeta: document.getElementById('hwQuickMeta'),
+  chipBle: document.getElementById('chipBle'),
+  chipStm: document.getElementById('chipStm'),
+  chipImu: document.getElementById('chipImu'),
+  chipMag: document.getElementById('chipMag'),
+  chipTof: document.getElementById('chipTof'),
+  chipNpu: document.getElementById('chipNpu'),
+  chipLcd: document.getElementById('chipLcd'),
 };
 
 function logBle(msg) {
@@ -562,6 +592,94 @@ function updateL2Banner(payload) {
   }
 }
 
+// ---- Live hardware readiness (STM32 'HW:' line) ----
+function parseHwLine(payload) {
+  const hw = state.hw;
+  payload.split(',').forEach((pair) => {
+    const eq = pair.indexOf('=');
+    if (eq < 0) return;
+    const key = pair.slice(0, eq).trim();
+    const val = Number(pair.slice(eq + 1).trim());
+    if (Number.isNaN(val)) return;
+    switch (key) {
+      case 'rdy': hw.rdy = val === 1; break;
+      case 'imu': hw.imu = val === 1; break;
+      case 'cal': hw.cal = val === 1; break;
+      case 'mag': hw.mag = val === 1; break;
+      case 'tof': hw.tof = val === 1; break;
+      case 'npu': hw.npu = val === 1; break;
+      case 'lcd': hw.lcd = val === 1; break;
+      case 'hdg': hw.hdg = val; break;
+      case 'd': hw.d = val; break;
+      default: break;
+    }
+  });
+  hw.received = true;
+  hw.lastHwMs = Date.now();
+  hw.lastStmMs = hw.lastHwMs;
+  renderHwStatus();
+}
+
+function setChip(chip, cls, label) {
+  if (!chip) return;
+  const keepOpt = chip.classList.contains('opt');
+  chip.className = `hw-chip ${cls}${keepOpt ? ' opt' : ''}`;
+  chip.innerHTML = `<i class="hw-dot"></i>${label}`;
+}
+
+function renderHwStatus() {
+  const hw = state.hw;
+  const now = Date.now();
+  const realConnected = !!(state.bleDevice && state.bleDevice.gatt && state.bleDevice.gatt.connected);
+  const bleOk = realConnected || state.simMode;
+  const stmOk = bleOk && now - hw.lastStmMs <= HW_STALE_MS;
+  const hwFresh = bleOk && hw.received && now - hw.lastHwMs <= HW_STALE_MS;
+
+  setChip(el.chipBle, realConnected ? 'ok' : state.simMode ? 'warn' : 'off', state.simMode && !realConnected ? 'BLE SIM' : 'BLE');
+
+  if (!bleOk) {
+    setChip(el.chipStm, 'off', 'STM32');
+  } else {
+    setChip(el.chipStm, stmOk ? 'ok' : 'err', stmOk ? 'STM32' : 'STM32 ?');
+  }
+
+  if (!hwFresh) {
+    const idle = bleOk ? 'warn' : 'off';
+    setChip(el.chipImu, idle, 'IMU');
+    setChip(el.chipMag, idle, 'MAG');
+    setChip(el.chipTof, idle, 'ToF');
+    setChip(el.chipNpu, idle, 'NPU');
+    setChip(el.chipLcd, 'off', 'LCD');
+    el.hwQuickMeta.textContent = 'HDG: ---°';
+    el.hwSummaryBadge.className = `hw-summary ${bleOk ? 'warn' : 'off'}`;
+    el.hwSummaryBadge.textContent = bleOk ? (stmOk ? 'CHỜ TRẠNG THÁI' : 'CHỜ STM32') : 'CHƯA KẾT NỐI';
+    return;
+  }
+
+  setChip(el.chipImu, hw.imu ? (hw.cal ? 'ok' : 'warn') : 'err', hw.imu ? (hw.cal ? 'IMU' : 'IMU CAL') : 'IMU ✕');
+  setChip(el.chipMag, hw.mag ? 'ok' : 'warn', hw.mag ? 'MAG' : 'MAG ✕');
+  if (hw.tof) {
+    const label = hw.d >= 8190 ? 'ToF CLR' : `ToF ${Math.round(hw.d / 10)}cm`;
+    setChip(el.chipTof, 'ok', label);
+  } else {
+    setChip(el.chipTof, 'err', 'ToF ✕');
+  }
+  setChip(el.chipNpu, hw.npu ? 'ok' : 'warn', hw.npu ? 'NPU' : 'NPU ✕');
+  setChip(el.chipLcd, hw.lcd ? 'ok' : 'off', 'LCD');
+  el.hwQuickMeta.textContent = hw.hdg === null ? 'HDG: ---°' : `HDG: ${String(hw.hdg).padStart(3, '0')}°`;
+
+  if (hw.rdy && hw.npu) {
+    el.hwSummaryBadge.className = 'hw-summary ok';
+    el.hwSummaryBadge.textContent = 'SẴN SÀNG';
+  } else if (hw.rdy) {
+    el.hwSummaryBadge.className = 'hw-summary warn';
+    el.hwSummaryBadge.textContent = 'SẴN SÀNG (CHỜ NPU)';
+  } else {
+    el.hwSummaryBadge.className = 'hw-summary warn';
+    el.hwSummaryBadge.textContent = 'CHỜ CẢM BIẾN';
+  }
+}
+
 function handleNotifyChunk(text) {
   state.txNotifyBuffer += text;
   while (state.txNotifyBuffer.includes('\n')) {
@@ -569,6 +687,14 @@ function handleNotifyChunk(text) {
     const line = state.txNotifyBuffer.slice(0, idx).trim();
     state.txNotifyBuffer = state.txNotifyBuffer.slice(idx + 1);
     if (!line) continue;
+    if (line.startsWith('HW:')) {
+      parseHwLine(line.slice(3));
+      continue;
+    }
+    if (!line.startsWith('ACK:') && !line.startsWith('ERR:')) {
+      state.hw.lastStmMs = Date.now();
+      renderHwStatus();
+    }
     if (line.startsWith('L2:')) {
       updateL2Banner(line.slice(3));
     } else if (line.startsWith('ACK:') || line.startsWith('ERR:') || line.startsWith('STM:')) {
@@ -577,7 +703,7 @@ function handleNotifyChunk(text) {
       appendStmLine(line);
     }
   }
-  if (state.txNotifyBuffer.length > 80) {
+  if (state.txNotifyBuffer.length > 120) {
     const line = state.txNotifyBuffer.trim();
     state.txNotifyBuffer = '';
     if (line) appendStmLine(line);
@@ -599,11 +725,31 @@ function updateBleButtons() {
   } else if (state.simMode) {
     el.bleStatusDot.classList.add('sim');
   }
+  renderHwStatus();
+}
+
+// Virtual STM32 status packets so the readiness bar can be tested without hardware
+function setSimHwTimer(enabled) {
+  if (state.simHwTimer) {
+    clearInterval(state.simHwTimer);
+    state.simHwTimer = null;
+  }
+  if (!enabled) return;
+  const tick = () => {
+    const realConnected = !!(state.bleDevice && state.bleDevice.gatt && state.bleDevice.gatt.connected);
+    if (realConnected) return;
+    const d = 120 + Math.floor(Math.random() * 60);
+    parseHwLine(`rdy=1,imu=1,cal=1,mag=1,tof=1,npu=1,lcd=0,hdg=299,d=${d * 10 > 8190 ? 8190 : d * 10}`);
+  };
+  tick();
+  state.simHwTimer = setInterval(tick, 500);
 }
 
 el.chkSimMode.addEventListener('change', (e) => {
   state.simMode = e.target.checked;
   logBle(state.simMode ? 'Simulator mode enabled (virtual ESP32-RC-Receiver)' : 'Simulator mode disabled');
+  if (!state.simMode) state.hw = newHwState();
+  setSimHwTimer(state.simMode);
   updateBleButtons();
 });
 
@@ -627,6 +773,7 @@ async function connectEsp32Ble() {
       state.bleRxChar = null;
       state.bleTxChar = null;
       state.txNotifyBuffer = '';
+      state.hw = newHwState();
       updateBleButtons();
     });
 
@@ -665,6 +812,7 @@ function disconnectEsp32Ble() {
   state.bleRxChar = null;
   state.bleTxChar = null;
   state.txNotifyBuffer = '';
+  state.hw = newHwState();
   updateBleButtons();
 }
 
@@ -861,6 +1009,8 @@ el.btnTriggerInstall.addEventListener('click', async () => {
     );
   }
 });
+
+setInterval(renderHwStatus, 1000);
 
 // Initial render
 logBle('Ready. Select 2 points on the map, then connect ESP32 BLE or enable Simulator.');

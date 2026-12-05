@@ -45,6 +45,21 @@
         <button id="btnModeP2" class="mode-btn active">Tap sets P2: Target</button>
         <button id="btnFrame" class="mode-btn" style="flex: 0 0 auto; padding: 6px 10px;">Fit</button>
       </div>
+
+      <!-- Live hardware readiness bar (STM32 'HW:' status over BLE) -->
+      <div id="hwStatusBar" class="hw-bar">
+        <span id="hwSummaryBadge" class="hw-summary off">CHƯA KẾT NỐI</span>
+        <div class="hw-chips">
+          <span id="chipBle" class="hw-chip off"><i class="hw-dot"></i>BLE</span>
+          <span id="chipStm" class="hw-chip off"><i class="hw-dot"></i>STM32</span>
+          <span id="chipImu" class="hw-chip off"><i class="hw-dot"></i>IMU</span>
+          <span id="chipMag" class="hw-chip off"><i class="hw-dot"></i>MAG</span>
+          <span id="chipTof" class="hw-chip off"><i class="hw-dot"></i>ToF</span>
+          <span id="chipNpu" class="hw-chip off"><i class="hw-dot"></i>NPU</span>
+          <span id="chipLcd" class="hw-chip off opt"><i class="hw-dot"></i>LCD</span>
+        </div>
+        <span id="hwQuickMeta" class="hw-meta">HDG: ---°</span>
+      </div>
     </header>
 
     <!-- Interactive Map -->

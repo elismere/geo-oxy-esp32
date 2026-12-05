@@ -336,8 +336,136 @@ class _GeoOxyHomeScreenState extends State<GeoOxyHomeScreen>
       body: Column(
         children: [
           _buildSearchAndPinBar(),
+          _buildHardwareStatusBar(),
           Expanded(flex: 5, child: _buildMap()),
           Expanded(flex: 5, child: _buildBottomPanel(oxy)),
+        ],
+      ),
+    );
+  }
+
+  Widget _hwChip(String label, Color color, {bool dim = false}) {
+    return Container(
+      margin: const EdgeInsets.only(right: 5),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: const Color(0xFF111827),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withOpacity(dim ? 0.35 : 0.7)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(
+              color: color,
+              shape: BoxShape.circle,
+              boxShadow: [BoxShadow(color: color.withOpacity(0.6), blurRadius: 4)],
+            ),
+          ),
+          const SizedBox(width: 5),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
+              color: dim ? Colors.white54 : Colors.white,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHardwareStatusBar() {
+    const ok = Color(0xFF10B981);
+    const warn = Color(0xFFFBBF24);
+    const err = Color(0xFFFB7185);
+    const off = Color(0xFF64748B);
+
+    final hw = _bleService.hwStatus;
+    final bleOk = _bleService.isConnected;
+    final stmOk = bleOk && hw.hasFreshStm;
+    final fresh = bleOk && hw.hasFreshHw;
+
+    String summary;
+    Color summaryColor;
+    if (!bleOk) {
+      summary = 'CHƯA KẾT NỐI';
+      summaryColor = off;
+    } else if (!fresh) {
+      summary = stmOk ? 'CHỜ TRẠNG THÁI' : 'CHỜ STM32';
+      summaryColor = warn;
+    } else if (hw.safetyReady && hw.npuOk) {
+      summary = 'SẴN SÀNG';
+      summaryColor = ok;
+    } else if (hw.safetyReady) {
+      summary = 'SẴN SÀNG (CHỜ NPU)';
+      summaryColor = warn;
+    } else {
+      summary = 'CHỜ CẢM BIẾN';
+      summaryColor = warn;
+    }
+
+    final idle = bleOk ? warn : off;
+    final tofLabel = !fresh
+        ? 'ToF'
+        : hw.tofOk
+            ? ((hw.tofMm ?? 65535) >= 8190 ? 'ToF CLR' : 'ToF ${((hw.tofMm ?? 0) / 10).round()}cm')
+            : 'ToF ✕';
+    final hdg = (fresh && hw.headingDeg != null)
+        ? 'HDG ${hw.headingDeg!.toString().padLeft(3, '0')}°'
+        : 'HDG ---°';
+
+    return Container(
+      height: 36,
+      width: double.infinity,
+      decoration: const BoxDecoration(
+        color: Color(0xFF0B1220),
+        border: Border(bottom: BorderSide(color: Color(0xFF1E293B))),
+      ),
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        children: [
+          Container(
+            margin: const EdgeInsets.only(right: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+            decoration: BoxDecoration(
+              color: summaryColor.withOpacity(0.18),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: summaryColor),
+            ),
+            child: Text(
+              summary,
+              style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w800, color: summaryColor),
+            ),
+          ),
+          _hwChip('BLE', bleOk ? ok : off),
+          _hwChip(stmOk || !bleOk ? 'STM32' : 'STM32 ?', !bleOk ? off : (stmOk ? ok : err)),
+          _hwChip(
+            !fresh ? 'IMU' : (hw.imuOk ? (hw.gyroCalDone ? 'IMU' : 'IMU CAL') : 'IMU ✕'),
+            !fresh ? idle : (hw.imuOk ? (hw.gyroCalDone ? ok : warn) : err),
+          ),
+          _hwChip(
+            !fresh ? 'MAG' : (hw.magOk ? 'MAG' : 'MAG ✕'),
+            !fresh ? idle : (hw.magOk ? ok : warn),
+          ),
+          _hwChip(tofLabel, !fresh ? idle : (hw.tofOk ? ok : err)),
+          _hwChip(
+            !fresh ? 'NPU' : (hw.npuOk ? 'NPU' : 'NPU ✕'),
+            !fresh ? idle : (hw.npuOk ? ok : warn),
+          ),
+          _hwChip('LCD', (fresh && hw.lcdOk) ? ok : off, dim: !(fresh && hw.lcdOk)),
+          Padding(
+            padding: const EdgeInsets.only(left: 4, top: 4),
+            child: Text(
+              hdg,
+              style: const TextStyle(fontSize: 10.5, fontFamily: 'monospace', color: Colors.white60),
+            ),
+          ),
         ],
       ),
     );
