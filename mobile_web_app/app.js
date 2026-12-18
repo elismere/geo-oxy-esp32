@@ -77,14 +77,18 @@ const state = {
   model: 'wgs84',
   format: 'csv',
   autoSend: false,
+  autoStart: true,
   simMode: false,
   googleApiKey: localStorage.getItem('geo_oxy_gmaps_key') || '',
   bleDevice: null,
   bleRxChar: null,
   bleTxChar: null,
   txNotifyBuffer: '',
+  txOxyPending: null,
+  bleWriteQueue: Promise.resolve(),
   stmHasLogs: false,
   l2LastStatus: 'STATE:MANUAL',
+  autoCaptureOn: false,
   simHwTimer: null,
   hw: newHwState(),
 };
@@ -105,6 +109,7 @@ function newHwState() {
     lcd: false,
     hdg: null,
     d: 65535,
+    cap: false,
   };
 }
 
@@ -133,6 +138,7 @@ const el = {
   btnBleDisconnect: document.getElementById('btnBleDisconnect'),
   btnBleSend: document.getElementById('btnBleSend'),
   chkSimMode: document.getElementById('chkSimMode'),
+  chkAutoStart: document.getElementById('chkAutoStart'),
   chkAutoSend: document.getElementById('chkAutoSend'),
   formatSelect: document.getElementById('formatSelect'),
   payloadPreview: document.getElementById('payloadPreview'),
@@ -151,6 +157,9 @@ const el = {
   btnCopyOrigin: document.getElementById('btnCopyOrigin'),
   btnCopyFlag: document.getElementById('btnCopyFlag'),
   btnRcStop: document.getElementById('btnRcStop'),
+  btnRcAuto: document.getElementById('btnRcAuto'),
+  btnAutoCapture: document.getElementById('btnAutoCapture'),
+  btnStmReset: document.getElementById('btnStmReset'),
   btnClearStm: document.getElementById('btnClearStm'),
   btnRcSendOxy: document.getElementById('btnRcSendOxy'),
   l2StatusBanner: document.getElementById('l2StatusBanner'),
@@ -368,7 +377,7 @@ function refreshUi({ skipInputUpdate = false, triggerAutoSend = false } = {}) {
   drawOxyPlane(oxy.x, oxy.y);
 
   if (triggerAutoSend && state.autoSend && isEsp32Ready()) {
-    transmitToEsp32();
+    transmitToEsp32({ autoStart: false });
   }
 }
 
@@ -442,6 +451,10 @@ el.projectionSelect.addEventListener('change', (e) => {
 el.formatSelect.addEventListener('change', (e) => {
   state.format = e.target.value;
   refreshUi();
+});
+
+el.chkAutoStart.addEventListener('change', (e) => {
+  state.autoStart = e.target.checked;
 });
 
 el.chkAutoSend.addEventListener('change', (e) => {
@@ -581,7 +594,7 @@ function updateL2Banner(payload) {
   el.l2StatusBanner.classList.remove('l2-manual', 'l2-cruise', 'l2-warn', 'l2-tor', 'l2-done');
   if (payload.startsWith('TOR:') || payload.startsWith('STATE:RED_WAIT')) {
     el.l2StatusBanner.classList.add('l2-tor');
-  } else if (payload.startsWith('WARN:')) {
+  } else if (payload.startsWith('WARN:') || payload.startsWith('STATE:L2_AVOID')) {
     el.l2StatusBanner.classList.add('l2-warn');
   } else if (payload.startsWith('DONE:')) {
     el.l2StatusBanner.classList.add('l2-done');
@@ -589,6 +602,10 @@ function updateL2Banner(payload) {
     el.l2StatusBanner.classList.add('l2-cruise');
   } else {
     el.l2StatusBanner.classList.add('l2-manual');
+  }
+  if (el.btnRcAuto) {
+    const isAutoRunning = payload.startsWith('STATE:L2_') || payload.startsWith('WARN:') || payload.startsWith('STATE:RED_WAIT');
+    el.btnRcAuto.classList.toggle('active-auto', isAutoRunning);
   }
 }
 
@@ -611,6 +628,10 @@ function parseHwLine(payload) {
       case 'lcd': hw.lcd = val === 1; break;
       case 'hdg': hw.hdg = val; break;
       case 'd': hw.d = val; break;
+      case 'cap':
+        hw.cap = val === 1;
+        setAutoCaptureUi(hw.cap);
+        break;
       default: break;
     }
   });
@@ -680,33 +701,45 @@ function renderHwStatus() {
   }
 }
 
+function dispatchTelemetryLine(line) {
+  if (!line) return;
+  if (line.startsWith('HW:')) {
+    parseHwLine(line.slice(3));
+    return;
+  }
+  if (!line.startsWith('ACK:') && !line.startsWith('ERR:')) {
+    state.hw.lastStmMs = Date.now();
+    renderHwStatus();
+  }
+  if (line.startsWith('L2:')) {
+    updateL2Banner(line.slice(3));
+  } else if (line.startsWith('ACK:CAP=')) {
+    const capOn = line.slice(8).trim() === '1';
+    setAutoCaptureUi(capOn);
+    logBle(`ESP32 -> ${line}`);
+  } else if (line.startsWith('STM:CAP=')) {
+    const capOn = line.slice(8).trim() === '1';
+    setAutoCaptureUi(capOn);
+    appendStmLine(line);
+  } else if (line.startsWith('ACK:') || line.startsWith('ERR:') || line.startsWith('STM:')) {
+    logBle(`ESP32 -> ${line}`);
+  } else {
+    appendStmLine(line);
+  }
+}
+
 function handleNotifyChunk(text) {
   state.txNotifyBuffer += text;
   while (state.txNotifyBuffer.includes('\n')) {
     const idx = state.txNotifyBuffer.indexOf('\n');
     const line = state.txNotifyBuffer.slice(0, idx).trim();
     state.txNotifyBuffer = state.txNotifyBuffer.slice(idx + 1);
-    if (!line) continue;
-    if (line.startsWith('HW:')) {
-      parseHwLine(line.slice(3));
-      continue;
-    }
-    if (!line.startsWith('ACK:') && !line.startsWith('ERR:')) {
-      state.hw.lastStmMs = Date.now();
-      renderHwStatus();
-    }
-    if (line.startsWith('L2:')) {
-      updateL2Banner(line.slice(3));
-    } else if (line.startsWith('ACK:') || line.startsWith('ERR:') || line.startsWith('STM:')) {
-      logBle(`ESP32 -> ${line}`);
-    } else {
-      appendStmLine(line);
-    }
+    dispatchTelemetryLine(line);
   }
-  if (state.txNotifyBuffer.length > 120) {
+  if (state.txNotifyBuffer.length > 256) {
     const line = state.txNotifyBuffer.trim();
     state.txNotifyBuffer = '';
-    if (line) appendStmLine(line);
+    dispatchTelemetryLine(line);
   }
 }
 
@@ -773,6 +806,7 @@ async function connectEsp32Ble() {
       state.bleRxChar = null;
       state.bleTxChar = null;
       state.txNotifyBuffer = '';
+      state.txOxyPending = null;
       state.hw = newHwState();
       updateBleButtons();
     });
@@ -812,18 +846,76 @@ function disconnectEsp32Ble() {
   state.bleRxChar = null;
   state.bleTxChar = null;
   state.txNotifyBuffer = '';
+  state.txOxyPending = null;
   state.hw = newHwState();
   updateBleButtons();
+}
+
+function enqueueBleRxWrite(fn) {
+  const next = state.bleWriteQueue.then(fn, fn);
+  state.bleWriteQueue = next.catch(() => {});
+  return next;
+}
+
+async function writeRxBytes(rxChar, bytes) {
+  if (rxChar.properties.write) {
+    await rxChar.writeValueWithResponse(bytes);
+  } else {
+    await rxChar.writeValueWithoutResponse(bytes);
+  }
+}
+
+function setAutoCaptureUi(on) {
+  state.autoCaptureOn = !!on;
+  if (el.btnAutoCapture) {
+    el.btnAutoCapture.classList.toggle('active-rec', state.autoCaptureOn);
+    el.btnAutoCapture.textContent = state.autoCaptureOn ? 'REC SD ●' : 'Auto Capture';
+  }
+}
+
+async function sendBleControlPacket(packet, label) {
+  if (state.simMode && !(state.bleDevice && state.bleDevice.gatt.connected)) {
+    logBle(`[SIM CTRL TX] ${packet} (${label})`);
+    if (packet === '!BR1') {
+      appendStmLine('SIM: NRST PULSE SENT');
+      updateL2Banner('STATE:MANUAL');
+    } else if (packet === '!BC1' || packet === '!BC0') {
+      const capOn = packet === '!BC1';
+      setAutoCaptureUi(capOn);
+      appendStmLine(`STM:CAP=${capOn ? 1 : 0}`);
+    }
+    return;
+  }
+
+  if (!state.bleRxChar) {
+    logBle(`${label} skipped: not connected to ESP32`);
+    return;
+  }
+
+  try {
+    await enqueueBleRxWrite(async () => {
+      if (!state.bleRxChar) return;
+      const bytes = new TextEncoder().encode(packet);
+      await writeRxBytes(state.bleRxChar, bytes);
+      logBle(`CTRL TX -> ${packet} (${label})`);
+    });
+  } catch (err) {
+    logBle(`${label} TX error: ${err.message}`);
+  }
 }
 
 async function sendRcCommand(buttonCode, pressed) {
   const packet = `!B${buttonCode}${pressed ? '1' : '0'}`;
 
   if (state.simMode && !(state.bleDevice && state.bleDevice.gatt.connected)) {
-    const cmdMap = { '5': 'F', '6': 'B', '7': 'L', '8': 'R', '1': '1', '2': '2' };
-    const uartChar = pressed ? (cmdMap[buttonCode] || 'S') : 'S';
+    const cmdMap = { '5': 'F', '6': 'B', '7': 'L', '8': 'R', 'A': 'A', '1': 'A', '2': '2' };
+    const uartChar = (!pressed && buttonCode !== 'A' && buttonCode !== '1') ? 'S' : (cmdMap[buttonCode] || 'S');
     logBle(`[SIM RC TX] ${packet} -> STM32 '${uartChar}'`);
     appendStmLine(`STM32 RX CMD: ${uartChar}`);
+    if (uartChar === 'A') updateL2Banner('STATE:L2_CRUISE,d=1500,rc=A');
+    else if (uartChar === 'S' || uartChar === 'F' || uartChar === 'B' || uartChar === 'L' || uartChar === 'R') {
+      updateL2Banner(`STATE:MANUAL,d=1500,rc=${uartChar}`);
+    }
     return;
   }
 
@@ -833,19 +925,22 @@ async function sendRcCommand(buttonCode, pressed) {
   }
 
   try {
-    const bytes = new TextEncoder().encode(packet);
-    if (state.bleRxChar.properties.writeWithoutResponse) {
-      await state.bleRxChar.writeValueWithoutResponse(bytes);
-    } else {
-      await state.bleRxChar.writeValueWithResponse(bytes);
-    }
-    logBle(`RC TX -> ${packet}`);
+    await enqueueBleRxWrite(async () => {
+      if (!state.bleRxChar) return;
+      const bytes = new TextEncoder().encode(packet);
+      if (buttonCode !== 'A' && state.bleRxChar.properties.writeWithoutResponse) {
+        await state.bleRxChar.writeValueWithoutResponse(bytes);
+      } else {
+        await writeRxBytes(state.bleRxChar, bytes);
+      }
+      logBle(`RC TX -> ${packet}`);
+    });
   } catch (err) {
     logBle(`RC TX error: ${err.message}`);
   }
 }
 
-async function transmitToEsp32() {
+async function transmitToEsp32({ autoStart = state.autoStart } = {}) {
   const oxy = geotagToOxy(state.p1, state.p2, state.model);
   const payload = buildPayload(oxy);
 
@@ -855,6 +950,10 @@ async function transmitToEsp32() {
       const ack = `ACK:OXY,${oxy.x.toFixed(3)},${oxy.y.toFixed(3)},${oxy.planarDistance.toFixed(3)},${oxy.bearing.toFixed(2)}`;
       logBle(`[SIM ESP32] ${ack}`);
       appendStmLine(`STM32 TARGET: X=${oxy.x.toFixed(2)}m Y=${oxy.y.toFixed(2)}m`);
+      if (autoStart) {
+        logBle("[SIM RC TX] !BA1 -> STM32 'A'");
+        updateL2Banner('STATE:L2_CRUISE,d=1500,rc=A');
+      }
     }, 60);
     return;
   }
@@ -864,35 +963,53 @@ async function transmitToEsp32() {
     return;
   }
 
-  try {
-    const encoder = new TextEncoder();
-    const bytes = encoder.encode(payload);
-    // 20-byte chunks work universally across default Web Bluetooth ATT MTU
-    const chunkSize = 20;
-    for (let i = 0; i < bytes.length; i += chunkSize) {
-      const slice = bytes.slice(i, i + chunkSize);
-      if (state.bleRxChar.properties.write) {
-        await state.bleRxChar.writeValueWithResponse(slice);
-      } else {
-        await state.bleRxChar.writeValueWithoutResponse(slice);
+  // Coalesce rapid updates so concurrent GATT writes never interleave 20B chunks
+  const alreadyQueued = state.txOxyPending !== null;
+  state.txOxyPending = { payload, autoStart };
+  if (alreadyQueued) return;
+
+  enqueueBleRxWrite(async () => {
+    while (state.txOxyPending !== null) {
+      const req = state.txOxyPending;
+      state.txOxyPending = null;
+      const rxChar = state.bleRxChar;
+      if (!rxChar) break;
+      try {
+        const encoder = new TextEncoder();
+        const bytes = encoder.encode(req.payload);
+        // 20-byte chunks work universally across default Web Bluetooth ATT MTU
+        const chunkSize = 20;
+        for (let i = 0; i < bytes.length; i += chunkSize) {
+          const slice = bytes.slice(i, i + chunkSize);
+          await writeRxBytes(rxChar, slice);
+        }
+        logBle(`OXY TX (${bytes.length}B) -> ${req.payload.trim()}`);
+
+        // Wait for ESP32 Serial1 @20kbaud to finish shifting OXY frame, then engage Auto ('A')
+        if (req.autoStart && state.txOxyPending === null && state.bleRxChar === rxChar) {
+          await new Promise((r) => setTimeout(r, 65));
+          if (state.txOxyPending === null && state.bleRxChar === rxChar) {
+            await writeRxBytes(rxChar, encoder.encode('!BA1'));
+            logBle('RC TX -> !BA1 (AUTO)');
+          }
+        }
+      } catch (err) {
+        logBle(`TX failed: ${err.message}`);
       }
     }
-    logBle(`OXY TX (${bytes.length}B) -> ${payload.trim()}`);
-  } catch (err) {
-    logBle(`TX failed: ${err.message}`);
-  }
+  });
 }
 
 el.btnBleConnect.addEventListener('click', connectEsp32Ble);
 el.btnBleDisconnect.addEventListener('click', disconnectEsp32Ble);
-el.btnBleSend.addEventListener('click', transmitToEsp32);
+el.btnBleSend.addEventListener('click', () => transmitToEsp32({ autoStart: state.autoStart }));
 el.btnQuickSend.addEventListener('click', () => {
   if (!isEsp32Ready()) {
     document.querySelector('[data-tab="bleTab"]').click();
     logBle('Connect ESP32 BLE or enable Simulator first.');
     return;
   }
-  transmitToEsp32();
+  transmitToEsp32({ autoStart: state.autoStart });
 });
 el.btnRcSendOxy.addEventListener('click', () => {
   if (!isEsp32Ready()) {
@@ -900,13 +1017,23 @@ el.btnRcSendOxy.addEventListener('click', () => {
     logBle('Connect ESP32 BLE or enable Simulator first.');
     return;
   }
-  transmitToEsp32();
+  transmitToEsp32({ autoStart: state.autoStart });
 });
 el.btnClearStm.addEventListener('click', () => {
   state.stmHasLogs = false;
   el.stmTelemetryLog.textContent = 'Waiting for STM32 UART...';
 });
+if (el.btnStmReset) {
+  el.btnStmReset.addEventListener('click', () => sendBleControlPacket('!BR1', 'STM32 NRST Reset'));
+}
+if (el.btnAutoCapture) {
+  el.btnAutoCapture.addEventListener('click', () => {
+    const nextOn = !state.autoCaptureOn;
+    sendBleControlPacket(nextOn ? '!BC1' : '!BC0', nextOn ? 'Auto Capture ON' : 'Auto Capture OFF');
+  });
+}
 el.btnRcStop.addEventListener('click', () => sendRcCommand('5', false));
+el.btnRcAuto.addEventListener('click', () => sendRcCommand('A', true));
 
 document.querySelectorAll('[data-rc-btn]').forEach((btn) => {
   const code = btn.dataset.rcBtn;

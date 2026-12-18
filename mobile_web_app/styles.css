@@ -513,6 +513,15 @@ html, body {
   background: #164e63;
 }
 
+.dpad-btn.act.auto.active-auto {
+  background: #047857;
+  border-color: #34d399;
+}
+
+.dpad-btn.act.auto.active-auto span {
+  color: #d1fae5;
+}
+
 .stm-panel {
   flex: 1;
   display: flex;
@@ -525,8 +534,32 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   font-size: 0.78rem;
   font-weight: 700;
+}
+
+.stm-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.btn-reset {
+  border-color: #f59e0b;
+  color: #fde68a;
+}
+
+.btn-capture {
+  border-color: #38bdf8;
+  color: #bae6fd;
+}
+
+.btn-capture.active-rec {
+  background: #be123c;
+  border-color: #fda4af;
+  color: #fff;
 }
 
 .stm-log {

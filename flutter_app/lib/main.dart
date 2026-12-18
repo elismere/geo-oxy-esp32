@@ -69,6 +69,7 @@ class _GeoOxyHomeScreenState extends State<GeoOxyHomeScreen>
   ProjectionModel _projectionModel = ProjectionModel.wgs84Enu;
   PayloadFormat _payloadFormat = PayloadFormat.csv;
   bool _autoSendBle = false;
+  bool _autoStartOnSend = true;
   bool _isSearching = false;
   String _googleApiKey = '';
 
@@ -104,13 +105,16 @@ class _GeoOxyHomeScreenState extends State<GeoOxyHomeScreen>
       if (target != null) _point2Target = target;
     });
     if (_autoSendBle && _bleService.isConnected) {
-      _transmitCurrentOxy();
+      _transmitCurrentOxy(autoStart: false);
     }
   }
 
-  Future<void> _transmitCurrentOxy() async {
+  Future<void> _transmitCurrentOxy({bool? autoStart}) async {
     final payload = _oxy.formatPayload(_payloadFormat);
-    final ok = await _bleService.sendOxyPayload(payload);
+    final ok = await _bleService.sendOxyPayload(
+      payload,
+      autoStart: autoStart ?? _autoStartOnSend,
+    );
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -891,7 +895,20 @@ class _GeoOxyHomeScreenState extends State<GeoOxyHomeScreen>
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  _buildRcButton(label: 'BTN 1', icon: Icons.looks_one, buttonCode: '1', color: const Color(0xFF0E7490)),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: (l2.startsWith('STATE:L2_') ||
+                              l2.startsWith('WARN:') ||
+                              l2.startsWith('STATE:RED_WAIT'))
+                          ? const Color(0xFF047857)
+                          : const Color(0xFF0E7490),
+                      minimumSize: const Size(54, 44),
+                      padding: EdgeInsets.zero,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    onPressed: _bleService.isConnected ? _bleService.startAutoMode : null,
+                    child: const Text('AUTO', style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold)),
+                  ),
                   const SizedBox(width: 8),
                   _buildRcButton(label: 'BTN 2', icon: Icons.looks_two, buttonCode: '2', color: const Color(0xFF0E7490)),
                 ],
@@ -1010,15 +1027,20 @@ class _GeoOxyHomeScreenState extends State<GeoOxyHomeScreen>
           Row(
             children: [
               Checkbox(
+                value: _autoStartOnSend,
+                onChanged: (v) => setState(() => _autoStartOnSend = v ?? true),
+              ),
+              const Text('Auto-run', style: TextStyle(fontSize: 12)),
+              Checkbox(
                 value: _autoSendBle,
                 onChanged: (v) => setState(() => _autoSendBle = v ?? false),
               ),
-              const Text('Auto-transmit on point move', style: TextStyle(fontSize: 12)),
+              const Text('On move', style: TextStyle(fontSize: 12)),
               const Spacer(),
               FilledButton.icon(
                 onPressed: _bleService.isConnected ? _transmitCurrentOxy : null,
                 icon: const Icon(Icons.send, size: 16),
-                label: const Text('Transmit to ESP32', style: TextStyle(fontSize: 12)),
+                label: const Text('Transmit', style: TextStyle(fontSize: 12)),
               ),
             ],
           ),

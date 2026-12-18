@@ -113,6 +113,10 @@ class Esp32BleService extends ChangeNotifier {
   final List<String> _logs = [];
   final List<String> _telemetryLines = [];
   String _rxNotifyBuffer = '';
+  Future<void> _bleWriteChain = Future<void>.value();
+  String? _pendingOxyPayload;
+  bool _pendingOxyAutoStart = false;
+  bool _oxyLoopActive = false;
   String? _lastAck;
   String _l2Status = 'STATE:MANUAL';
 
@@ -150,7 +154,7 @@ class Esp32BleService extends ChangeNotifier {
       }
     }
     // Also surface immediate single-line status if no newline was sent
-    if (_rxNotifyBuffer.length > 120) {
+    if (_rxNotifyBuffer.length > 256) {
       final line = _rxNotifyBuffer.trim();
       _rxNotifyBuffer = '';
       if (line.isNotEmpty) _recordTelemetryLine(line);
@@ -370,57 +374,109 @@ class Esp32BleService extends ChangeNotifier {
     _rxCharacteristic = null;
     _txCharacteristic = null;
     _rxNotifyBuffer = '';
+    _pendingOxyPayload = null;
+    _pendingOxyAutoStart = false;
+    _oxyLoopActive = false;
     _negotiatedMtu = 23;
     _hwStatus = const HardwareStatus();
     notifyListeners();
   }
 
+  Future<T> _enqueueBleWrite<T>(Future<T> Function() op) {
+    final completer = Completer<T>();
+    _bleWriteChain = _bleWriteChain.then((_) async {
+      try {
+        completer.complete(await op());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
+
   /// Sends Bluefruit-compatible RC packet: !B<buttonCode><1|0>
   Future<bool> sendRcCommand(String buttonCode, {required bool pressed}) async {
-    final char = _rxCharacteristic;
-    if (char == null) {
+    if (_rxCharacteristic == null) {
       _addLog('RC skipped: not connected');
       return false;
     }
 
     final packet = '!B$buttonCode${pressed ? '1' : '0'}';
     try {
-      final bytes = utf8.encode(packet);
-      final withoutResp = char.properties.writeWithoutResponse;
-      await char.write(bytes, withoutResponse: withoutResp);
-      _addLog('RC TX -> $packet');
-      return true;
+      return await _enqueueBleWrite(() async {
+        final char = _rxCharacteristic;
+        if (char == null) return false;
+        final bytes = utf8.encode(packet);
+        final withoutResp = buttonCode != 'A' && char.properties.writeWithoutResponse;
+        await char.write(bytes, withoutResponse: withoutResp);
+        _addLog('RC TX -> $packet');
+        return true;
+      });
     } catch (e) {
       _addLog('RC TX error: $e');
       return false;
     }
   }
 
-  /// Writes Oxy payload in MTU-safe chunks to Nordic UART RX characteristic.
-  Future<bool> sendOxyPayload(String payload) async {
-    final char = _rxCharacteristic;
-    if (char == null) {
+  /// Switches STM32 into latched L2 / OXY autonomous drive mode ('A').
+  Future<bool> startAutoMode() => sendRcCommand('A', pressed: true);
+
+  /// Writes Oxy payload in MTU-safe chunks to Nordic UART RX characteristic,
+  /// serialized with RC commands and coalescing rapid drags.
+  Future<bool> sendOxyPayload(String payload, {bool autoStart = false}) async {
+    if (_rxCharacteristic == null) {
       _addLog('Cannot send: not connected');
       return false;
     }
 
+    _pendingOxyPayload = payload;
+    _pendingOxyAutoStart = autoStart;
+    if (_oxyLoopActive) return true;
+    _oxyLoopActive = true;
+
     try {
-      final bytes = utf8.encode(payload);
-      final maxChunk = (_negotiatedMtu - 3).clamp(20, 240);
-      final withoutResp = !char.properties.write && char.properties.writeWithoutResponse;
+      return await _enqueueBleWrite(() async {
+        var anyOk = true;
+        try {
+          while (_pendingOxyPayload != null) {
+            final activePayload = _pendingOxyPayload!;
+            final shouldAutoStart = _pendingOxyAutoStart;
+            _pendingOxyPayload = null;
+            _pendingOxyAutoStart = false;
+            final char = _rxCharacteristic;
+            if (char == null) {
+              anyOk = false;
+              break;
+            }
+            final bytes = utf8.encode(activePayload);
+            final maxChunk = (_negotiatedMtu - 3).clamp(20, 240);
+            final withoutResp = !char.properties.write && char.properties.writeWithoutResponse;
 
-      for (var offset = 0; offset < bytes.length; offset += maxChunk) {
-        final end = (offset + maxChunk < bytes.length) ? offset + maxChunk : bytes.length;
-        final slice = bytes.sublist(offset, end);
-        await char.write(slice, withoutResponse: withoutResp);
-        if (end < bytes.length) {
-          await Future<void>.delayed(const Duration(milliseconds: 20));
+            for (var offset = 0; offset < bytes.length; offset += maxChunk) {
+              final end = (offset + maxChunk < bytes.length) ? offset + maxChunk : bytes.length;
+              final slice = bytes.sublist(offset, end);
+              await char.write(slice, withoutResponse: withoutResp);
+              if (end < bytes.length) {
+                await Future<void>.delayed(const Duration(milliseconds: 20));
+              }
+            }
+            _addLog('OXY TX (${bytes.length}B) -> ${activePayload.trim()}');
+
+            if (shouldAutoStart && _pendingOxyPayload == null && _rxCharacteristic == char) {
+              await Future<void>.delayed(const Duration(milliseconds: 65));
+              if (_pendingOxyPayload == null && _rxCharacteristic == char) {
+                await char.write(utf8.encode('!BA1'), withoutResponse: withoutResp);
+                _addLog('RC TX -> !BA1 (AUTO)');
+              }
+            }
+          }
+        } finally {
+          _oxyLoopActive = false;
         }
-      }
-
-      _addLog('OXY TX (${bytes.length}B) -> ${payload.trim()}');
-      return true;
+        return anyOk;
+      });
     } catch (e) {
+      _oxyLoopActive = false;
       _addLog('TX error: $e');
       return false;
     }

@@ -137,7 +137,7 @@
               <button class="dpad-btn" data-rc-btn="6">▼<span>BACK</span></button>
             </div>
             <div class="dpad-actions">
-              <button class="dpad-btn act" data-rc-btn="1">1<span>ACT1</span></button>
+              <button id="btnRcAuto" class="dpad-btn act auto">A<span>AUTO</span></button>
               <button class="dpad-btn act" data-rc-btn="2">2<span>ACT2</span></button>
             </div>
           </div>
@@ -145,7 +145,11 @@
           <div class="stm-panel">
             <div class="stm-header">
               <span>STM32 Telemetry</span>
-              <button id="btnClearStm" class="icon-btn">Clear</button>
+              <div class="stm-actions">
+                <button id="btnAutoCapture" class="icon-btn btn-capture" title="Toggle SD video recording on Luckfox">Auto Capture</button>
+                <button id="btnStmReset" class="icon-btn btn-reset" title="Pulse NRST pin to reset STM32">Reset</button>
+                <button id="btnClearStm" class="icon-btn">Clear</button>
+              </div>
             </div>
             <div id="l2StatusBanner" class="l2-banner l2-manual">STATE:MANUAL</div>
             <div id="stmTelemetryLog" class="stm-log">Waiting for STM32 UART...</div>
@@ -166,6 +170,10 @@
         </div>
 
         <div class="ble-options">
+          <label class="toggle-chip">
+            <input type="checkbox" id="chkAutoStart" checked />
+            <span>Auto-run on Send</span>
+          </label>
           <label class="toggle-chip">
             <input type="checkbox" id="chkAutoSend" />
             <span>Auto-send on move</span>
