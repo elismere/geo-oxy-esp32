@@ -28,6 +28,7 @@ class HardwareStatus {
   final bool lcdOk;
   final int? headingDeg;
   final int? tofMm;
+  final bool autoCaptureOn;
   final DateTime? lastHwAt;
   final DateTime? lastStmAt;
 
@@ -43,6 +44,7 @@ class HardwareStatus {
     this.lcdOk = false,
     this.headingDeg,
     this.tofMm,
+    this.autoCaptureOn = false,
     this.lastHwAt,
     this.lastStmAt,
   });
@@ -65,6 +67,7 @@ class HardwareStatus {
     bool? lcdOk,
     int? headingDeg,
     int? tofMm,
+    bool? autoCaptureOn,
     DateTime? lastHwAt,
     DateTime? lastStmAt,
   }) {
@@ -80,6 +83,7 @@ class HardwareStatus {
       lcdOk: lcdOk ?? this.lcdOk,
       headingDeg: headingDeg ?? this.headingDeg,
       tofMm: tofMm ?? this.tofMm,
+      autoCaptureOn: autoCaptureOn ?? this.autoCaptureOn,
       lastHwAt: lastHwAt ?? this.lastHwAt,
       lastStmAt: lastStmAt ?? this.lastStmAt,
     );
@@ -119,6 +123,7 @@ class Esp32BleService extends ChangeNotifier {
   bool _oxyLoopActive = false;
   String? _lastAck;
   String _l2Status = 'STATE:MANUAL';
+  bool _autoCaptureOn = false;
 
   List<ScanResult> get scanResults => List.unmodifiable(_scanResults);
   BluetoothDevice? get connectedDevice => _connectedDevice;
@@ -129,6 +134,7 @@ class Esp32BleService extends ChangeNotifier {
   List<String> get telemetryLines => List.unmodifiable(_telemetryLines);
   String? get lastAck => _lastAck;
   String get l2Status => _l2Status;
+  bool get autoCaptureOn => _autoCaptureOn;
   HardwareStatus get hwStatus => _hwStatus;
 
   void _addLog(String message) {
@@ -176,6 +182,17 @@ class Esp32BleService extends ChangeNotifier {
         _addLog('L2 -> $status');
       }
       _l2Status = status;
+    } else if (line.startsWith('ACK:CAP=')) {
+      _autoCaptureOn = line.substring(8).trim() == '1';
+      _lastAck = line;
+      _addLog('ESP32 -> $line');
+    } else if (line.startsWith('STM:CAP=')) {
+      _autoCaptureOn = line.substring(8).trim() == '1';
+      _telemetryLines.insert(0, line);
+      if (_telemetryLines.length > 100) {
+        _telemetryLines.removeLast();
+      }
+      _addLog('STM32 -> $line');
     } else if (line.startsWith('ACK:') || line.startsWith('ERR:') || line.startsWith('STM:')) {
       _lastAck = line;
       _addLog('ESP32 -> $line');
@@ -197,6 +214,10 @@ class Esp32BleService extends ChangeNotifier {
       if (val != null) map[key] = val;
     }
     final now = DateTime.now();
+    final bool? parsedCap = map.containsKey('cap') ? (map['cap'] == 1) : null;
+    if (parsedCap != null) {
+      _autoCaptureOn = parsedCap;
+    }
     return prev.copyWith(
       stm32Alive: true,
       safetyReady: map['rdy'] == 1,
@@ -208,6 +229,7 @@ class Esp32BleService extends ChangeNotifier {
       lcdOk: map['lcd'] == 1,
       headingDeg: map['hdg'],
       tofMm: map['d'],
+      autoCaptureOn: parsedCap,
       lastHwAt: now,
       lastStmAt: now,
     );
@@ -378,6 +400,7 @@ class Esp32BleService extends ChangeNotifier {
     _pendingOxyAutoStart = false;
     _oxyLoopActive = false;
     _negotiatedMtu = 23;
+    _autoCaptureOn = false;
     _hwStatus = const HardwareStatus();
     notifyListeners();
   }
@@ -420,6 +443,43 @@ class Esp32BleService extends ChangeNotifier {
 
   /// Switches STM32 into latched L2 / OXY autonomous drive mode ('A').
   Future<bool> startAutoMode() => sendRcCommand('A', pressed: true);
+
+  Future<bool> _sendControlPacket(String packet, String label) async {
+    if (_rxCharacteristic == null) {
+      _addLog('CTRL skipped ($label): not connected');
+      return false;
+    }
+    try {
+      return await _enqueueBleWrite(() async {
+        final char = _rxCharacteristic;
+        if (char == null) return false;
+        final bytes = utf8.encode(packet);
+        final withoutResp = !char.properties.write && char.properties.writeWithoutResponse;
+        await char.write(bytes, withoutResponse: withoutResp);
+        _addLog('CTRL TX -> $packet ($label)');
+        return true;
+      });
+    } catch (e) {
+      _addLog('CTRL TX error ($label): $e');
+      return false;
+    }
+  }
+
+  /// Pulses ESP32 open-drain NRST pin to reset STM32 ('!BR1').
+  Future<bool> sendResetStm32() => _sendControlPacket('!BR1', 'STM32 NRST Reset');
+
+  /// Toggles Luckfox SD Auto Capture recording ('!BC1' / '!BC0').
+  Future<bool> setAutoCapture(bool enable) {
+    _autoCaptureOn = enable;
+    notifyListeners();
+    return _sendControlPacket(
+      enable ? '!BC1' : '!BC0',
+      enable ? 'Auto Capture ON' : 'Auto Capture OFF',
+    );
+  }
+
+  /// Flips the current Auto Capture state and notifies STM32/Luckfox.
+  Future<bool> toggleAutoCapture() => setAutoCapture(!_autoCaptureOn);
 
   /// Writes Oxy payload in MTU-safe chunks to Nordic UART RX characteristic,
   /// serialized with RC commands and coalescing rapid drags.

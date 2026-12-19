@@ -853,12 +853,14 @@ class _GeoOxyHomeScreenState extends State<GeoOxyHomeScreen>
     if (status.startsWith('WARN:')) return const Color(0xFFB45309);
     if (status.startsWith('DONE:')) return const Color(0xFF047857);
     if (status.startsWith('STATE:RED_WAIT')) return const Color(0xFF991B1B);
+    if (status.startsWith('STATE:L2_AVOID')) return const Color(0xFFD97706);
     if (status.startsWith('STATE:L2_')) return const Color(0xFF0369A1);
     return const Color(0xFF1E293B);
   }
 
   Widget _buildRcAndTelemetryTab(OxyResult oxy) {
     final l2 = _bleService.l2Status;
+    final capOn = _bleService.autoCaptureOn;
     return Padding(
       padding: const EdgeInsets.all(10),
       child: Row(
@@ -945,11 +947,59 @@ class _GeoOxyHomeScreenState extends State<GeoOxyHomeScreen>
                     const Spacer(),
                     TextButton(
                       onPressed: _bleService.clearTelemetry,
-                      style: TextButton.styleFrom(padding: EdgeInsets.zero, minimumSize: const Size(40, 24)),
-                      child: const Text('Clear', style: TextStyle(fontSize: 11)),
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                        minimumSize: const Size(36, 22),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      child: const Text('Clear', style: TextStyle(fontSize: 10.5)),
                     ),
                   ],
                 ),
+                const SizedBox(height: 3),
+                Wrap(
+                  spacing: 4,
+                  runSpacing: 4,
+                  children: [
+                    Tooltip(
+                      message: 'Toggle SD video recording on Luckfox',
+                      child: FilledButton(
+                        onPressed: _bleService.isConnected ? _bleService.toggleAutoCapture : null,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: capOn ? const Color(0xFFDC2626) : const Color(0xFF334155),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 0),
+                          minimumSize: const Size(0, 24),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                        ),
+                        child: Text(
+                          capOn ? 'REC SD ●' : 'Auto Capture',
+                          style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ),
+                    Tooltip(
+                      message: 'Pulse NRST pin to reset STM32',
+                      child: FilledButton(
+                        onPressed: _bleService.isConnected ? _bleService.sendResetStm32 : null,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFFB45309),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 0),
+                          minimumSize: const Size(0, 24),
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                        ),
+                        child: const Text(
+                          'Reset',
+                          style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
                 Expanded(
                   child: Container(
                     padding: const EdgeInsets.all(8),
